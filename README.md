@@ -3,7 +3,7 @@
 > 面向 CS2 玩家与车队的 demo 战术分析系统：从 demo 解析到热力图、失守区域定位、个性化站位推荐，最终由 LLM 生成可读的战术报告。
 
 **目标岗位方向**：大模型 / 数据科学 / 推荐系统
-**当前状态**：阶段 0（启动中）
+**当前状态**：阶段 2（战术模式挖掘进行中）
 
 ---
 
@@ -77,7 +77,7 @@ cs-demo-analytics/
 │   ├── parser/         # demo 解析
 │   ├── storage/        # 落库与查询
 │   ├── features/       # 特征工程、zone 离散化
-│   ├── analysis/       # 热力图、失守分析、经济分类
+│   ├── analysis/       # 热力图、失守分析、经济分类、战术画像报告
 │   ├── recsys/         # 站位推荐系统
 │   ├── llm/            # LLM 报告生成
 │   └── api/            # FastAPI 服务
@@ -157,13 +157,23 @@ python -m src.analysis.economy --data data/processed/<demo名> --show  # 打印�
 而是额外考虑 **可用资金**（人均实际花费）和 **对手装备强弱**，
 避免把“赢手枪局后第二回合买满”误判成强起。
 
+### 战术画像报告（阶段 2）
+
+```bash
+python -m src.analysis.tactical_report --data data/processed/<demo名>
+python -m src.analysis.tactical_report --data data/processed/<demo名> --skip-figures  # 只出文本
+```
+
+一键串起上面的模块，输出一份 Markdown 报告（`reports/tactical_profile.md`），包含：
+对阵与比分、玩家表现（K/D/ADR/KAST/首杀率）、经济节奏、失守区域、走位与交火热力图。
+
 ---
 
 ## 路线图
 
 | 阶段 | 内容 | 时间 |
 |------|------|------|
-| 0 | 跑通最小管道（解析 → 结构化数据） | 现在 ~ 12 月 |
+| 0 | 跑通最小管道（解析 → 结构化数据）✅ | 现在 ~ 12 月 |
 | — | **备考暂停** | 12 月 ~ 1 月初 |
 | 1 | 热力图与基础统计 | 1 月中 |
 | 2 | 战术模式挖掘（聚类 / 失守区域） | 1 月底 ~ 2 月 |
@@ -190,20 +200,23 @@ python -m src.analysis.economy --data data/processed/<demo名> --show  # 打印�
 
 ## demo 命名规范
 
-统一采用：`YYYY-MM-DD_MAP-NAME_序号.dem`
+个人 demo 与职业 demo 采用不同前缀，其余规则一致：
+
+- **个人 demo**（`data/demos/my demo/`）：`YYYY-MM-DD_MAP-NAME_序号.dem`
+- **职业 demo**（`data/demos/pro's demo/`）：`TEAM_A-vs-TEAM_B_YYYY-MM-DD_MAP-NAME_序号.dem`
 
 | 部分 | 说明 | 示例 |
 |------|------|------|
-| `YYYY-MM-DD` | 比赛日期 | `2026-11-16` |
-| `MAP-NAME` | 地图名（与 demo 内 `map_name` 一致） | `de_dust2` |
+| `TEAM_A-vs-TEAM_B` | 两支战队名（仅职业 demo，小写、连字符连接） | `natus-vincere-vs-falcons` |
+| `YYYY-MM-DD` | 比赛日期 | `2026-11-04` |
+| `MAP-NAME` | 地图名（与 demo 内 `map_name` 一致） | `de_ancient` |
 | `序号` | 同一天同一地图的多个 demo，按下载顺序 1、2、3… 递增 | `1` |
 
-- 各部分用下划线 `_` 分隔
-- 示例：`2026-11-16_de_dust2_1.dem`
-- 解析后产物目录名 = 去掉 `.dem` 的文件名，如 `data/processed/2026-11-16_de_dust2_1/`
-- **不看文件名认人**：谁是主角、谁是职业选手，都在 demo 内部的 `players` 表里（`steamid` + `name`），
-  需要区分“自己的 demo / 职业 demo”时按目录（`data/demos/my demo/` vs `data/demos/pro's demo/`）或
-  按 `players` 表筛选，不要依赖文件名
+- 各部分用下划线 `_` 分隔；战队名内部用连字符 `-`
+- 个人 demo 示例：`2026-11-16_de_dust2_1.dem`
+- 职业 demo 示例：`natus-vincere-vs-falcons_2026-11-04_de_ancient_1.dem`
+- 解析后产物目录名 = 去掉 `.dem` 的文件名，如 `data/processed/natus-vincere-vs-falcons_2026-11-04_de_ancient_1/`
+- 战队名写在文件名里只用于检索；具体选手归属仍以 demo 内 `players` 表（`steamid` + `name`）为准
 
 ---
 
