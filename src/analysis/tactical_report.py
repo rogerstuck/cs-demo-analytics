@@ -37,53 +37,67 @@ def _ratio(v: float | None) -> str:
     return f"{v:.2f}"
 
 
-def _team_name(players: pl.DataFrame) -> str:
-    """对阵双方队名（按 CT/T 顺序），无战队名时回退。"""
+def _initial_side_map(snapshots: pl.DataFrame, rounds: pl.DataFrame, players: pl.DataFrame) -> dict[str, str]:
+    """开局阵营 → 队名。
+
+    awpy 的 ``players.side`` 记录的是**最终阵营**（每场换边一次，与开局相反），
+    不能用来判断谁先当 CT/T。这里改用第一回合快照里的实际阵营推断。
+    """
+    first = rounds.sort("start_tick").row(0, named=True)
+    fs = snapshots.filter(
+        (pl.col("tick") >= first["start_tick"]) & (pl.col("tick") <= first["end_tick"])
+    )
+    if fs.height == 0:
+        fs = snapshots.filter(pl.col("tick") == snapshots["tick"].min())
+    sid2side = dict(zip(fs["steamid"].to_list(), fs["side"].to_list()))
+
     real = players.filter(pl.col("team_clan_name").is_not_null())
-    if real.height == 0:
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for row in real.select(["steamid", "team_clan_name"]).iter_rows(named=True):
+        sid, clan = row["steamid"], row["team_clan_name"]
+        if clan in seen:
+            continue
+        side = sid2side.get(sid)
+        if side in ("counter-terrorist", "terrorist"):
+            out[side] = clan
+            seen.add(clan)
+    return out
+
+
+def _team_name(init_map: dict[str, str]) -> str:
+    """对阵双方队名（开局 CT 在前），无战队名时回退。"""
+    ct = init_map.get("counter-terrorist")
+    t = init_map.get("terrorist")
+    if not ct and not t:
         return "个人 demo（无战队名）"
-    names: dict[str, str] = {}
-    for row in real.select(["side", "team_clan_name"]).unique().iter_rows(named=True):
-        if row["side"] in ("counter-terrorist", "terrorist"):
-            names[row["side"]] = row["team_clan_name"]
-    ct = names.get("counter-terrorist", "CT")
-    t = names.get("terrorist", "T")
     if ct == t:
         return ct
     return f"{ct} vs {t}"
 
 
-def _score(rounds: pl.DataFrame, players: pl.DataFrame, snapshots: pl.DataFrame) -> dict:
+def _score(rounds: pl.DataFrame, snapshots: pl.DataFrame, init_map: dict[str, str]) -> dict:
     """计算阵营比分与队伍比分（按换边拆分上下半场）。"""
     ct_wins = rounds.filter(pl.col("winner_side") == "counter-terrorist").height
     t_wins = rounds.filter(pl.col("winner_side") == "terrorist").height
-
-    # 初始阵营 → 队名
-    real = players.filter(pl.col("team_clan_name").is_not_null())
-    init_map: dict[str, str] = {}
-    for row in real.select(["side", "team_clan_name"]).unique().iter_rows(named=True):
-        if row["side"] in ("counter-terrorist", "terrorist"):
-            init_map[row["side"]] = row["team_clan_name"]
 
     pistols = pistol_round_numbers(snapshots, rounds)
     half2_start = pistols[1] if len(pistols) >= 2 else None
 
     team_score: dict[str, int] = {}
-    if half2_start is not None and init_map:
+    ct_team = init_map.get("counter-terrorist")
+    t_team = init_map.get("terrorist")
+    if half2_start is not None and ct_team and t_team:
         first = rounds.filter(pl.col("round_num") < half2_start)
         second = rounds.filter(pl.col("round_num") >= half2_start)
-        ct_team = init_map.get("counter-terrorist")
-        t_team = init_map.get("terrorist")
-        if ct_team:
-            team_score[ct_team] = (
-                first.filter(pl.col("winner_side") == "counter-terrorist").height
-                + second.filter(pl.col("winner_side") == "terrorist").height
-            )
-        if t_team:
-            team_score[t_team] = (
-                first.filter(pl.col("winner_side") == "terrorist").height
-                + second.filter(pl.col("winner_side") == "counter-terrorist").height
-            )
+        team_score[ct_team] = (
+            first.filter(pl.col("winner_side") == "counter-terrorist").height
+            + second.filter(pl.col("winner_side") == "terrorist").height
+        )
+        team_score[t_team] = (
+            first.filter(pl.col("winner_side") == "terrorist").height
+            + second.filter(pl.col("winner_side") == "counter-terrorist").height
+        )
 
     return {
         "ct_wins": ct_wins,
@@ -102,11 +116,8 @@ def _players_table(stats: pl.DataFrame, players: pl.DataFrame) -> str:
     ]
     p = players.filter(pl.col("team_clan_name").is_not_null()).select(["steamid", "team_clan_name", "side"])
     df = stats.join(p, on="steamid", how="inner")
-    # 按队伍（CT 先）与击杀排序
-    side_order = {"counter-terrorist": 0, "terrorist": 1}
-    df = df.with_columns(
-        pl.col("side").replace_strict(side_order, default=2).alias("_side_rank")
-    ).sort(["_side_rank", "kills"], descending=[False, True]).drop("_side_rank")
+    # 按队名与击杀排序
+    df = df.sort(["team_clan_name", "kills"], descending=[False, True])
 
     lines = ["| 选手 | 队伍 | R | K | D | A | K/D | ADR | KAST | 首杀 | 首死 | 首杀率 | HS% |",
              "|------|------|---|---|---|---|-----|-----|------|------|------|--------|-----|"]
@@ -227,8 +238,9 @@ def build_report(data_dir: str | Path, *, grid: int = 12, min_samples: int = 2,
     stats = load_table(data_dir, "stats", exclude_bots=False)
     econ = build_round_economy(data_dir)
 
-    score = _score(rounds, players, snapshots)
-    matchup = _team_name(players)
+    init_map = _initial_side_map(snapshots, rounds, players)
+    score = _score(rounds, snapshots, init_map)
+    matchup = _team_name(init_map)
 
     lines: list[str] = []
     lines.append(f"# 战术画像报告 · {data_dir.name}")
