@@ -106,6 +106,42 @@ def assign_round_numbers(
     )
 
 
+def drop_freeze_frames(
+    df: pl.DataFrame, rounds: pl.DataFrame, *, tick_col: str = "tick"
+) -> pl.DataFrame:
+    """剔除**冻结时间（买入阶段）**内的快照。
+
+    为什么必须剔除：
+        快照是按固定间隔采样的，冻结时间内 10 名玩家都站在出生点不动，
+        若原样统计走位分布，出生点会形成一个与战术无关的巨大热斑，
+        把真正的战术走位稀释掉。
+
+    判据：归到某个回合且 ``freeze_end_tick <= tick < end_tick``。
+    不属于任何回合的行（热身、赛后）一并丢弃。
+
+    Args:
+        df: 含 ``tick`` 列的快照表
+        rounds: 含 ``start_tick`` / ``freeze_end_tick`` / ``end_tick`` 的回合表
+    """
+    keep = df.columns
+    r = rounds.sort("start_tick").select(
+        pl.col("round_num"),
+        pl.col("start_tick"),
+        pl.col("freeze_end_tick").fill_null(pl.col("start_tick")),
+        pl.col("end_tick"),
+    )
+    return (
+        df.sort(tick_col)
+        .join_asof(r, left_on=tick_col, right_on="start_tick", strategy="backward")
+        .filter(
+            pl.col("round_num").is_not_null()
+            & (pl.col(tick_col) >= pl.col("freeze_end_tick"))
+            & (pl.col(tick_col) < pl.col("end_tick"))
+        )
+        .select(keep)
+    )
+
+
 def pistol_round_numbers(snapshots: pl.DataFrame, rounds: pl.DataFrame) -> list[int]:
     """判定哪些回合是手枪局（= 每个半场的第一回合）。
 

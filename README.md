@@ -1,59 +1,241 @@
-# CS Demo 战术分析平台
+# CS2 战术分析平台 · Mid-Round
 
-> 面向 CS2 玩家与车队的 demo 战术分析系统：从 demo 解析到热力图、失守区域定位、个性化站位推荐，最终由 LLM 生成可读的战术报告。
+> 把 CS2 比赛 demo 变成**可量化的战术结论**：从原始 `.dem` 解析出结构化数据，做走位/交火热力图、失守区域定位、经济节奏分析，最终产出机器生成的战术画像报告。
 
-**目标岗位方向**：大模型 / 数据科学 / 推荐系统
-**当前状态**：阶段 2（战术模式挖掘进行中）
+**一句话**：给出"这个队伍在 de_ancient 上哪个区域反复先掉人、丢分率多高、经济怎么滚起来的"，而不是只给一张花哨的图。
+
+<p>
+  <img src="docs/images/kills-heatmap-ancient.png" width="46%" alt="击杀位置热力图">
+  <img src="docs/images/lost-zones-ancient.png" width="46%" alt="首死区域分布">
+</p>
+
+<p align="center">
+  <img src="docs/images/movement-heatmap-ancient-CT.png" width="55%" alt="CT 走位热力图">
+</p>
+
+*左：职业比赛（NaVi vs Falcons · de_ancient · 154 次真人击杀）的击杀位置 KDE 热力图，可见 A 点、中路、B 点三条主要交火轴。
+右：同场的首死区域分布，用于定位"最先掉人的危险区"。
+下：CT 走位热力图（已剔除冻结时间/买入阶段，避免出生点假热斑）。*
+
+| 项目状态 | |
+|---|---|
+| 数据规模 | 4 场对局· 76 个回合 · **10.4 万帧**快照 · 549 次击杀 |
+| 结构化产物 | 每场 12 张 Parquet 表 |
+| 测试 | **45 个测试用例**（pytest） |
+| 代码规模 | `src/` 1440 行 · `tests/` 687 行· 17 次提交 |
 
 ---
 
-## 功能特性
+## 目录
 
-- 🗺️ **走位热力图**：玩家/车队在特定地图上的站位分布（分 CT/T、分回合阶段）
-- 💥 **交火 / 死亡热区**：击杀与死亡发生的空间分布
-- 📊 **战术倾向分析**：开局路线、进攻/防守风格、回合节奏
-- 🚨 **失守区域定位**：经常先丢人、导致回合失败的区域
-- 🎯 **个性化站位推荐**：基于历史数据的混合推荐 + Learning to Rank
-- 🤖 **LLM 战术报告**：大模型将结构化分析转化为自然语言解读
+- [为什么做这个](#为什么做这个)
+- [核心结果](#核心结果)
+- [已实现 / 计划中](#已实现--计划中)
+- [系统架构](#系统架构)
+- [快速开始](#快速开始)
+- [关键设计决策](#关键设计决策)
+- [评估方式](#评估方式)
+- [已知局限](#已知局限)
+- [目录结构](#目录结构)
+- [路线图](#路线图)
 
 ---
 
-## 技术栈
+## 为什么做这个
 
-| 类别 | 技术 |
-|------|------|
-| Demo 解析 | [awpy](https://github.com/pnxenopoulos/awpy) 3.x（Rust 后端 + Polars） |
-| 数据处理 | polars、numpy、pandas |
-| 可视化 | matplotlib、seaborn、plotly |
-| 机器学习 | scikit-learn、LightGBM |
-| 存储 | Parquet（polars 原生写出） |
-| 服务 / 展示 | FastAPI、Streamlit |
-| LLM | OpenAI / DeepSeek API |
+现有的 CS2 分析工具（Leetify / Scope.gg）以**描述性统计**为主——告诉你"你的评分是多少"。但玩家真正想知道的是**归因**：我在哪个位置反复死？这个位置在我这个经济状态下还值得守吗？
 
-> **awpy 3.x 亮点**：除了解析 demo，还提供 `NavMesh`（寻路）和 `VisibilityChecker`（视野判断），可直接用于"站位合理性"评估。
+这类问题本质上是**时空数据挖掘**问题，而 demo 恰好提供了高质量的时空序列数据（每秒 10 人 × 坐标/朝向/装备/生命值）。所以这个项目做了两件事：
+
+1. **把模糊经验变成可量化指标**——"我总觉得守 B 老丢人" → "B 通道 (3,2) 区域首死 2 次，丢分率 100%"
+2. **把结构化分析交回给模型**——数值 → 自然语言战术报告
+
+顺带，这也是一条完整的**数据工程 → 特征工程 → 建模 → 大模型落地**的实践链路。
+
+---
+
+## 核心结果
+
+### 示例 1：失守区域定位
+
+`natus-vincere-vs-falcons · de_ancient · 24 回合`，12×12 网格：
+
+| 区域网格 | 首死数 | 丢分/首死 | 丢分率 | CT 首死 | T 首死 |
+|---|---|---|---|---|---|
+| (3,2) | 2 | 2/2 | **100%** | 0 | 2 |
+| (5,4) | 2 | 2/2 | **100%** | 2 | 0 |
+| (6,5) | 2 | 2/2 | **100%** | 2 | 0 |
+| (5,5) | 2 | 1/2 | 50% | 2 | 0 |
+| (7,5) | 3 | 1/3 | 33% | 0 | 3 |
+
+> **读法**：(3,2) 在 T 侧 2 次首死且两次都输掉回合——这是一个明确的"进攻起点陷阱"。而 (5,5) 虽然首死 2 次，但总死亡数达 11 次，说明是高频交火区而非孤立失误。
+
+### 示例 2：经济节奏刻画
+
+同一场比赛（双方共 48 个回合方的经济状态）：
+
+| 分类 | 回合方数 | 占比 | 人均装备均值 |
+|---|---|---|---|
+| eco（攒钱/保枪） | 5 | 10% | 792 |
+| force（劣势强起） | 2 | 4% | 2630 |
+| full（长枪买满） | 37 | 77% | 5034 |
+| pistol（手枪局） | 4 | 8% | 910 |
+
+分阵营看：CT 的 full 占比 83% / eco 8%，T 的 full 占比 71% / eco 12%——T 侧经济更脆弱。
+
+---
+
+## 已实现 / 计划中
+
+| 模块 | 状态 | 产物 |
+|---|---|---|
+| demo 解析（awpy 3.x → Polars） | ✅ 完成 | 12 张 Parquet + `manifest.json` |
+| bot / 观战者识别与剔除 | ✅ 完成 | `bots.json` |
+| 武器名规整（剥离涂装前缀） | ✅ 完成 | `weapon` 列就地改写 |
+| 位置 / 交火 KDE 热力图 | ✅ 完成 | `figures/heatmap_*.png` |
+| 失守区域分析（首死 + 丢分率） | ✅ 完成 | `figures/lost_zones_*.png`、`.csv` |
+| 经济局分类（eco/force/full/pistol） | ✅ 完成 | `round_economy_v2.parquet` |
+| 战术画像报告（多模块串联） | ✅ 完成 | `reports/tactical_profile.md` |
+| 冻结帧剔除（走位分布去偏） | ✅ 完成 | — |
+| 战术模式挖掘（聚类 / 序列特征） | 🚧 进行中 | — |
+| 个性化站位推荐（CF + LTR） | 📋 计划 | — |
+| LLM 战术报告生成 | 📋 计划 | — |
+| FastAPI / Streamlit 服务 | 📋 计划 | — |
 
 ---
 
 ## 系统架构
 
 ```
-数据源（个人 demo / HLTV 职业 demo / 地图数据）
+数据源（个人 demo / HLTV 职业 demo）
         │
         ▼
-解析层（awpy → Polars DataFrame）
+解析层    awpy 3.x ──► Polars DataFrame ──► bot/观战者剔除、武器名规整
         │
         ▼
-存储层（Parquet：frames / rounds / events / zones）
+存储层    Parquet（每场 12 张表）+ manifest.json 记录解析元信息
         │
         ▼
-特征层（zone 离散化 / 打法向量 / 上下文特征）
+分析层    ┌── 热力图（snapshots / kills）
+          ├── 失守区域（首死聚类 + 丢分率）
+          ├── 经济分类（门槛随"可用资金 + 对手装备"动态判定）
+          └── 战术画像报告（串联以上模块 → Markdown）
         │
-   ┌────┴────┬────────────┬────────────┐
-   ▼         ▼            ▼            ▼
-分析可视化   推荐系统      LLM 报告     服务展示
-（热力图/聚类/（统计基线/CF/（结构化→    （FastAPI/
- 失守区域）  LTR）       自然语言）     Streamlit）
+        ▼
+（规划中）特征层 → 战术聚类 → 站位推荐 → LLM 报告 → API 服务
 ```
+
+---
+
+## 快速开始
+
+### 环境
+
+```bash
+conda create -n cs-analytics python=3.12 -y
+conda activate cs-analytics
+python -m pip install -r requirements.txt
+```
+
+> Windows 上请用 `python -m pip`，直接 `pip` 可能报 Permission denied。
+> awpy 3.x 的 Rust 扩展在部分机器上会被**应用程序控制策略**拦截
+> （`ImportError: DLL load failed ... 应用程序控制策略已阻止此文件`），
+> 需在 Windows 安全中心为 `site-packages/awpy/` 添加排除项。
+
+### 跑通一条最简链路
+
+```bash
+# 1. 解析 demo（生成 12 张 Parquet）
+python -m src.parser.parse "data/demos/my demo/2026-11-16_de_dust2_1.dem" -o data/processed
+
+# 2. 击杀位置热力图
+python -m src.analysis.heatmap --data data/processed/2026-11-16_de_dust2_1 \
+    --table kills --role attacker
+
+# 3. 失守区域
+python -m src.analysis.lost_zones --data data/processed/2026-11-16_de_dust2_1
+
+# 4. 一键生成完整战术报告
+python -m src.analysis.tactical_report --data data/processed/2026-11-16_de_dust2_1
+```
+
+### 常用参数
+
+```bash
+# 走位热力图：按阵营 / 按玩家
+python -m src.analysis.heatmap --data <dir> --side CT
+python -m src.analysis.heatmap --data <dir> --player NiKo
+
+# 默认剔除冻结时间（买枪阶段）的站位，如需保留：
+python -m src.analysis.heatmap --data <dir> --include-freeze
+
+# 调整失守区域网格粒度与最少样本数
+python -m src.analysis.lost_zones --data <dir> --grid 12 --min-samples 2
+```
+
+### 跑测试
+
+```bash
+pytest -v                                  # 全部 45 个用例
+pytest tests/test_freeze_filter.py -v      # 单独跑冻结帧逻辑（不依赖 awpy）
+```
+
+---
+
+## 关键设计决策
+
+这一节记录几个**做错会静默失真**的点。这些问题不报错，但会污染结论。
+
+### 1. 走位热力图必须剔除冻结时间
+
+按固定间隔采样快照时，**买枪阶段 10 名玩家都站在出生点不动**。如果原样统计，出生点会形成一个与战术完全无关的巨大热斑，把真正的战术走位稀释掉。
+
+实测：某场 24 回合的比赛里，冻结帧占总帧数的 **35%**（34420 → 22380）。剔除后热力图才呈现出真实的战术分布。
+
+实现见 `src/analysis/common.py::drop_freeze_frames`，判据是"归到某回合且 `freeze_end_tick <= tick < end_tick`"，不属于任何回合的帧（热身、赛后）一并丢弃。已由 7 个单元测试覆盖边界情况。
+
+### 2. bot 与 GOTV 观战者的 `steamid` 都是 0，必须剔除
+
+玩家中途掉线后由 bot 接管是常态（示例 demo 里的 `Darryl` 就是 bot）。bot 的购买花费、装备价值都不可信，会直接扭曲经济统计。所有分析默认 `steamid != 0`。
+
+### 3. 不用 awpy 自带的 `round_economy.buy_type`
+
+awpy 的 `buy_type` 只看**全队装备总价值**的绝对阈值，不做上下文判断，结果会把"赢下手枪局后第二回合买满"误判成 force。
+
+本项目的分类同时考虑 **人均实际花费**（可用资金）和 **对手装备强弱**，并把手枪局单独成类。另有 22 个测试覆盖手枪局判定、换边检测、保枪局识别。
+
+### 4. 手枪局不能靠"装备价值低"判定
+
+最直觉的写法是"全员带入装备值只剩免费手枪 → 手枪局"。但这会把**纯 eco 局**（上回合没人带枪回来）一并误判。
+
+可靠信号是**半场换边**：demo 第一回合 + 出现大规模阵营互换的回合。实现见 `common.py::pistol_round_numbers`。
+
+### 5. 第三方平台的武器字符串带涂装前缀
+
+5E / 完美 / Faceit 的 demo 里武器名形如 `5e_2023pass1_ak47`。解析时**就地规整成 `ak47` 写回 `weapon` 列**（而不是新增一列），保证后续所有按武器分组的统计无需额外适配。
+
+---
+
+## 评估方式
+
+| 模块 | 评估指标 |
+|---|---|
+| 解析层 | 12 张表行数一致性、比分与 HLTV 官方记录核对、bots.json 与人工抽查一致 |
+| 经济分类 | 22 个单元/集成测试覆盖手枪局、换边、保枪、force 判定 |
+| 热力图 | 目视 + 与已知战术常识对照（如 A 点爆点回合的守方站位集中度） |
+| 失守区域 | 丢分率 = 该区域首死后该方输回合的比例；设 `min_samples` 避免单样本噪声 |
+| 推荐系统（规划中） | 离线评估 NDCG@k / precision@k；无法在线 A/B |
+
+---
+
+## 已知局限
+
+- **样本量小**：目前只有 4 场对局、76 个回合，区域级统计（12×12 网格 → 每场 16–24 回合）非常稀疏，单个格子往往只有 1–2 个样本。结论只能作为**个案观察**，不能推广为队伍风格。
+- **推荐系统无法在线验证**：离线评估只能证明"推荐结果与历史高胜率站位一致"，不能证明真的能提升胜率。
+- **awpy 3.x 仅支持 CS2（Source 2）**，不支持 CS:GO（Source 1）demo。
+- **区域离散化偏粗**：12×12 均匀网格与地图实际结构（通道、包点）不对齐。后续应按地图标注 zone 替代均匀网格。
+- **未使用 NavMesh / VisibilityChecker**：awpy 提供的寻路与视野判断能力尚未接入，"站位是否被架住"这类判断还做不了。
+- **丢分率存在因果风险**：首死与输回合高度相关，但首死是结果而非原因；当前做法只做描述，不做因果推断。
 
 ---
 
@@ -61,182 +243,62 @@
 
 ```
 cs-demo-analytics/
-├── README.md
-├── requirements.txt
-├── .gitignore
-├── docs/               # 文档（项目计划书、架构设计）
-├── data/
-│   ├── demos/          # 原始 demo（不入库）
-│   ├── processed/      # 解析结果（每个 demo 一个目录）
-│   │   └── <demo名>/
-│   │       ├── tables/    # 解析出的 Parquet + header.json + manifest.json + bots.json
-│   │       ├── figures/   # 热力图、失守区域图等
-│   │       └── reports/   # 分析表格（CSV）
-│   └── maps/           # 地图底图与 zone 定义
 ├── src/
-│   ├── parser/         # demo 解析
-│   ├── storage/        # 落库与查询
-│   ├── features/       # 特征工程、zone 离散化
-│   ├── analysis/       # 热力图、失守分析、经济分类、战术画像报告
-│   ├── recsys/         # 站位推荐系统
-│   ├── llm/            # LLM 报告生成
-│   └── api/            # FastAPI 服务
-├── notebooks/          # 探索性分析
-├── tests/              # 单元测试
-└── docker/             # 容器化
+│   ├── parser/          # demo 解析（awpy → Parquet）
+│   ├── storage/         # 落库与查询（规划中）
+│   ├── features/        # zone 离散化、打法向量（规划中）
+│   ├── analysis/
+│   │   ├── common.py         # 共用的读表 / 剔除 bot / 冻结帧剔除 / 手枪局判定
+│   │   ├── heatmap.py        # 位置与交火热力图
+│   │   ├── lost_zones.py     # 失守区域（首死 + 丢分率）
+│   │   ├── economy.py        # 经济局分类
+│   │   └── tactical_report.py# 战术画像报告（串联以上模块）
+│   ├── recsys/          # 站位推荐（规划中）
+│   ├── llm/             # LLM 报告生成（规划中）
+│   └── api/             # FastAPI 服务（规划中）
+├── tests/               # 45 个 pytest 用例
+├── docs/
+│   ├── 数据字典.md        # 12 张表的字段与语义
+│   ├── 项目计划书.md
+│   └── images/          # README 用图
+├── data/
+│   ├── demos/           # 原始 demo（不入库）
+│   └── processed/       # 解析产物（不入库）
+└── requirements.txt
 ```
 
----
-
-## 快速开始
-
-### 环境要求
-- Python **3.11+**（本项目已用 conda 建好 `cs-analytics` 环境：Python 3.12，awpy wheels 支持 3.11–3.15）
-
-### 激活环境（每次开发前）
-
-```bash
-conda activate cs-analytics
-```
-
-### 安装依赖（首次已装好，新机器需重跑）
-
-```bash
-# 注意：Windows 上请用 python -m pip（直接 pip 可能 Permission denied）
-python -m pip install -r requirements.txt
-```
-
-> 可选：awpy 官方推荐使用 [uv](https://docs.astral.sh/uv/)：
-> ```bash
-> uv venv && uv pip install -r requirements.txt
-> ```
-
-### 解析第一个 demo
-
-```bash
-conda activate cs-analytics
-python -m src.parser.parse "data/demos/my demo/xxx.dem" -o data/processed
-```
-
-解析后会在 `data/processed/<demo名>/` 下生成 12 张 Parquet 表（见 `docs/数据字典.md`）。
-
-> 解析时会自动识别并标记 **bot 与 GOTV 观战者**（`steamid == 0`），写入 `tables/bots.json`。
-> 玩家中途掉线后由 bot 接管是常有的事（本示例 demo 的 `Darryl` 就是 bot），
-> 所有分析模块默认剔除它们。
-
-### 生成热力图（阶段 1）
-
-```bash
-python -m src.analysis.heatmap --data data/processed/<demo名>            # 全员走位
-python -m src.analysis.heatmap --data data/processed/<demo名> --side CT  # 只看 CT
-python -m src.analysis.heatmap --data data/processed/<demo名> --side T   # 只看 T
-python -m src.analysis.heatmap --data data/processed/<demo名> --player 昵称  # 只看某玩家
-python -m src.analysis.heatmap --data data/processed/<demo名> --table kills --role victim  # 死亡热区
-```
-
-### 失守区域分析（阶段 2）
-
-```bash
-python -m src.analysis.lost_zones --data data/processed/<demo名>
-python -m src.analysis.lost_zones --data data/processed/<demo名> --grid 12 --min-samples 2
-```
-
-输出：`figures/lost_zones_opening.png`、`figures/lost_zones_lossrate.png`、`reports/lost_zones.csv`
-
-### 经济局分类（阶段 2）
-
-```bash
-python -m src.analysis.economy --data data/processed/<demo名>
-python -m src.analysis.economy --data data/processed/<demo名> --show  # 打印逐回合明细
-```
-
-输出：`tables/round_economy_v2.parquet`、`reports/round_economy_v2.csv`
-
-分类规则（eco / force / full，手枪局单独成类）见 `docs/数据字典.md` 3.12 节。
-本项目**不使用 awpy 自带的 `round_economy.buy_type`**（它只看全队装备总价值的绝对阈值），
-而是额外考虑 **可用资金**（人均实际花费）和 **对手装备强弱**，
-避免把“赢手枪局后第二回合买满”误判成强起。
-
-### 战术画像报告（阶段 2）
-
-```bash
-python -m src.analysis.tactical_report --data data/processed/<demo名>
-python -m src.analysis.tactical_report --data data/processed/<demo名> --skip-figures  # 只出文本
-```
-
-一键串起上面的模块，输出一份 Markdown 报告（`reports/tactical_profile.md`），包含：
-对阵与比分、玩家表现（K/D/ADR/KAST/首杀率）、经济节奏、失守区域、走位与交火热力图。
+> `data/` 下的 demo 与 Parquet 均被 `.gitignore` 排除（demo 文件通常数十 MB）。
+> 复现方式见上方「快速开始」。
 
 ---
 
 ## 路线图
 
-| 阶段 | 内容 | 时间 |
-|------|------|------|
-| 0 | 跑通最小管道（解析 → 结构化数据）✅ | 现在 ~ 12 月 |
-| — | **备考暂停** | 12 月 ~ 1 月初 |
-| 1 | 热力图与基础统计 | 1 月中 |
-| 2 | 战术模式挖掘（聚类 / 失守区域） | 1 月底 ~ 2 月 |
-| 3 | 站位推荐系统（核心） | 2 ~ 3 月 |
-| 4 | LLM 战术报告 | 3 月 |
-| 5 | 产品化与工程规范 | 持续 |
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| 0 | 解析管道跑通（awpy → 12 张 Parquet） | ✅ |
+| 1 | 位置 / 交火热力图 | ✅ |
+| 2 | 失守区域、经济分类、战术画像报告 | ✅ |
+| 3 | 战术模式挖掘（区域聚类 + 序列特征） | 🚧 |
+| 4 | 个性化站位推荐（统计基线 → CF → LTR） | 📋 |
+| 5 | LLM 战术报告生成 | 📋 |
+| 6 | API / 前端服务化 | 📋 |
 
----
+**推荐系统设计草图**——把"站位建议"形式化为推荐问题：
 
-## 推荐系统设计（核心亮点）
-
-将"站位建议"形式化为推荐问题：
-
-| 术语 | 映射 |
-|------|------|
+| 推荐系统术语 | 本项目映射 |
+|---|---|
 | User | 队伍 / 玩家（角色 + 打法特征） |
 | Item | 候选站位（zone / anchor 点） |
 | Context | 地图、阵营、回合类型、回合阶段、人数差、经济 |
 | Rating | 该站位在相似情境下的历史表现（胜率贡献、生存率、击杀交换比） |
 
-三层方法：**统计基线 → 协同过滤 + 内容混合 → Learning to Rank**（离线评估用 NDCG / precision@k）。
-
----
-
-## demo 命名规范
-
-个人 demo 与职业 demo 采用不同前缀，其余规则一致：
-
-- **个人 demo**（`data/demos/my demo/`）：`YYYY-MM-DD_MAP-NAME_序号.dem`
-- **职业 demo**（`data/demos/pro's demo/`）：`TEAM_A-vs-TEAM_B_YYYY-MM-DD_MAP-NAME_序号.dem`
-
-| 部分 | 说明 | 示例 |
-|------|------|------|
-| `TEAM_A-vs-TEAM_B` | 两支战队名（仅职业 demo，小写、连字符连接） | `natus-vincere-vs-falcons` |
-| `YYYY-MM-DD` | 比赛日期 | `2026-11-04` |
-| `MAP-NAME` | 地图名（与 demo 内 `map_name` 一致） | `de_ancient` |
-| `序号` | 同一天同一地图的多个 demo，按下载顺序 1、2、3… 递增 | `1` |
-
-- 各部分用下划线 `_` 分隔；战队名内部用连字符 `-`
-- 个人 demo 示例：`2026-11-16_de_dust2_1.dem`
-- 职业 demo 示例：`natus-vincere-vs-falcons_2026-11-04_de_ancient_1.dem`
-- 解析后产物目录名 = 去掉 `.dem` 的文件名，如 `data/processed/natus-vincere-vs-falcons_2026-11-04_de_ancient_1/`
-- 战队名写在文件名里只用于检索；具体选手归属仍以 demo 内 `players` 表（`steamid` + `name`）为准
-
 ---
 
 ## 数据来源
 
-- 个人比赛 demo（Faceit / 官匹，需开启 demo 下载）
-- [HLTV](https://www.hltv.org/) 职业比赛 demo（免费下载，作为"高水平基准"）
-
----
-
-## 已知局限
-
-- 推荐系统无法在线验证，离线评估只能证明"与历史高胜率站位的一致性"
-- awpy 3.x 仅支持 CS2（Source 2），不支持 CS:GO（Source 1）
-- 第三方平台（5E / 完美 / Faceit）会在 demo 的武器字符串里带**涂装/名牌前缀**
-  （如 `5e_2023pass1_ak47`）。解析时会**自动把它规整成 `ak47` 写回 `weapon` 列**，
-  所以可直接按武器分组统计（详见 `docs/数据字典.md`）
-- bot（玩家掉线后的 AI 补位）的购买花费不可信，所有经济统计默认剔除 `steamid == 0`
-
----
+- 个人比赛 demo（官方匹配 / Faceit，需开启 demo 下载）
+- [HLTV](https://www.hltv.org/) 职业比赛 demo（作为"高水平基准"）
 
 ## License
 

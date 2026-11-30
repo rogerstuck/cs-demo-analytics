@@ -146,15 +146,30 @@ def build_grid(n: int, cell_values: dict[tuple[int, int], float]) -> np.ndarray:
 
 
 def draw_overlay(
-    map_name: str, n: int, cell_values: dict[tuple[int, int], float], *, cmap: str, title: str, out: Path
+    map_name: str,
+    n: int,
+    cell_values: dict[tuple[int, int], float],
+    *,
+    cmap: str,
+    title: str,
+    out: Path,
+    label: str | None = None,
 ) -> None:
     """在雷达图上叠加 zone 级网格着色。"""
     fig, ax = radar(map_name)
     grid = build_grid(n, cell_values)
     masked = np.ma.masked_invalid(grid)
     edges = np.linspace(0, RADAR, n + 1)
-    ax.pcolormesh(edges, edges, masked, cmap=cmap, alpha=0.7, zorder=5)
+    mesh = ax.pcolormesh(edges, edges, masked, cmap=cmap, alpha=0.7, zorder=5)
     ax.set_title(title, color="white", pad=8)
+
+    # 色标：没有图例的话评审/读者无法判断色块含义
+    cbar = fig.colorbar(mesh, ax=ax, fraction=0.035, pad=0.02)
+    cbar.ax.tick_params(colors="white", labelsize=8)
+    cbar.outline.set_edgecolor("white")
+    if label:
+        cbar.set_label(label, color="white", fontsize=9)
+
     fig.savefig(out, dpi=150, bbox_inches="tight", facecolor="black")
     print(f"[OK] 已保存：{out}")
 
@@ -203,6 +218,7 @@ def main() -> int:
     draw_overlay(
         res["map_name"], args.grid, res["opening_deaths"], cmap="YlOrRd",
         title=f"{res['map_name']} 首死区域（danger zones）", out=figures_dir / "lost_zones_opening.png",
+        label="首死次数",
     )
     # 2) 丢分率（需满足最少样本）
     loss_rate = {
@@ -213,6 +229,7 @@ def main() -> int:
     draw_overlay(
         res["map_name"], args.grid, loss_rate, cmap="Reds",
         title=f"{res['map_name']} 先掉首死后丢分率（≥{args.min_samples}样本）", out=figures_dir / "lost_zones_lossrate.png",
+        label="丢分率",
     )
     return 0
 

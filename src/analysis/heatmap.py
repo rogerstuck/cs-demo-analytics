@@ -30,7 +30,7 @@ matplotlib.use("Agg")  # 无界面后端，便于命令行保存图片
 import polars as pl
 from awpy.plot import heatmap as draw_heatmap
 
-from .common import drop_bots, load_map_name
+from .common import drop_bots, drop_freeze_frames, load_map_name
 
 _SIDE_MAP = {
     "t": "terrorist",
@@ -48,10 +48,12 @@ def load_points(
     side: str | None = None,
     player: str | None = None,
     role: str | None = None,
+    include_freeze: bool = False,
 ) -> list[tuple[float, float]]:
     """从指定表读取 (x, y) 坐标点，支持阵营/玩家过滤。
 
-    bot 与观战者（steamid == 0）默认剔除。
+    bot 与观战者（steamid == 0）默认剔除；
+    走位快照还默认剔除**冻结时间（买入阶段）**的帧，否则出生点会形成假热斑。
     """
     df = pl.read_parquet(data_dir / "tables" / f"{table}.parquet")
 
@@ -59,6 +61,9 @@ def load_points(
         x_col, y_col = "x", "y"
         side_col, name_col = "side", "name"
         df = drop_bots(df)
+        if not include_freeze:
+            rounds = pl.read_parquet(data_dir / "tables" / "rounds.parquet")
+            df = drop_freeze_frames(df, rounds)
     elif table == "kills":
         if role not in ("attacker", "victim"):
             raise ValueError("table=kills 时必须指定 --role attacker 或 victim")
@@ -87,12 +92,15 @@ def make_heatmap(
     method: str = "kde",
     bins: int = 48,
     out: Path | None = None,
+    include_freeze: bool = False,
 ) -> Path:
     """生成热力图，返回保存路径。"""
     map_name = load_map_name(data_dir)
     if side:
         side = _SIDE_MAP.get(side.lower(), side)
-    points = load_points(data_dir, table, side=side, player=player, role=role)
+    points = load_points(
+        data_dir, table, side=side, player=player, role=role, include_freeze=include_freeze
+    )
     if not points:
         raise SystemExit("没有符合条件的数据点，请检查过滤条件")
 
@@ -130,6 +138,11 @@ def main() -> int:
     parser.add_argument("--role", help="kills 表专用：attacker（击杀者）/ victim（被击杀者）")
     parser.add_argument("--method", default="kde", choices=["hex", "hist", "kde"], help="密度算法")
     parser.add_argument("--bins", type=int, default=48, help="分箱分辨率")
+    parser.add_argument(
+        "--include-freeze",
+        action="store_true",
+        help="保留冻结时间（买入阶段）的站位（默认剔除，否则出生点会形成假热斑）",
+    )
     parser.add_argument("--out", help="输出图片路径（默认自动命名到数据目录）")
     args = parser.parse_args()
 
@@ -139,6 +152,7 @@ def main() -> int:
         side=args.side,
         player=args.player,
         role=args.role,
+        include_freeze=args.include_freeze,
         method=args.method,
         bins=args.bins,
         out=Path(args.out) if args.out else None,
