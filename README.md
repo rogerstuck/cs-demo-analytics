@@ -20,9 +20,9 @@
 | 项目状态 | |
 |---|---|
 | 数据规模 | 4 场对局· 76 个回合 · **10.4 万帧**快照 · 549 次击杀 |
-| 结构化产物 | 每场 12 张 Parquet 表 |
-| 测试 | **45 个测试用例**（pytest） |
-| 代码规模 | `src/` 1440 行 · `tests/` 687 行· 17 次提交 |
+| 结构化产物 | 每场 11 张 Parquet 表（解析 10 张 + 经济分类 1 张） |
+| 测试 | **72 个测试用例**（pytest） |
+| 代码规模 | `src/` 1954 行 · `tests/` 1129 行 · 18 次提交 |
 
 ---
 
@@ -89,7 +89,7 @@
 
 | 模块 | 状态 | 产物 |
 |---|---|---|
-| demo 解析（awpy 3.x → Polars） | ✅ 完成 | 12 张 Parquet + `manifest.json` |
+| demo 解析（awpy 3.x → Polars） | ✅ 完成 | 10 张 Parquet + `manifest.json` |
 | bot / 观战者识别与剔除 | ✅ 完成 | `bots.json` |
 | 武器名规整（剥离涂装前缀） | ✅ 完成 | `weapon` 列就地改写 |
 | 位置 / 交火 KDE 热力图 | ✅ 完成 | `figures/heatmap_*.png` |
@@ -97,7 +97,9 @@
 | 经济局分类（eco/force/full/pistol） | ✅ 完成 | `round_economy_v2.parquet` |
 | 战术画像报告（多模块串联） | ✅ 完成 | `reports/tactical_profile.md` |
 | 冻结帧剔除（走位分布去偏） | ✅ 完成 | — |
-| 战术模式挖掘（聚类 / 序列特征） | 🚧 进行中 | — |
+| 站位热点聚类（DBSCAN 守点聚类） | ✅ 完成 | `reports/hotspots.csv`、`figures/hotspots.png` |
+| 开局节奏（time-to-first-kill） | ✅ 完成 | `reports/opening_tempo.csv` |
+| 战术模式挖掘（开局路线 / 序列特征） | 🚧 进行中 | — |
 | 个性化站位推荐（CF + LTR） | 📋 计划 | — |
 | LLM 战术报告生成 | 📋 计划 | — |
 | FastAPI / Streamlit 服务 | 📋 计划 | — |
@@ -113,12 +115,14 @@
 解析层    awpy 3.x ──► Polars DataFrame ──► bot/观战者剔除、武器名规整
         │
         ▼
-存储层    Parquet（每场 12 张表）+ manifest.json 记录解析元信息
+存储层    Parquet（每场 11 张表）+ manifest.json 记录解析元信息
         │
         ▼
 分析层    ┌── 热力图（snapshots / kills）
-          ├── 失守区域（首死聚类 + 丢分率）
+          ├── 失守区域（首死 + 丢分率）
           ├── 经济分类（门槛随"可用资金 + 对手装备"动态判定）
+          ├── 站位热点聚类（DBSCAN 守点聚类 → 阵营占比 / 装备画像）
+          ├── 开局节奏（每回合 time-to-first-kill）
           └── 战术画像报告（串联以上模块 → Markdown）
         │
         ▼
@@ -138,14 +142,66 @@ python -m pip install -r requirements.txt
 ```
 
 > Windows 上请用 `python -m pip`，直接 `pip` 可能报 Permission denied。
-> awpy 3.x 的 Rust 扩展在部分机器上会被**应用程序控制策略**拦截
-> （`ImportError: DLL load failed ... 应用程序控制策略已阻止此文件`），
-> 需在 Windows 安全中心为 `site-packages/awpy/` 添加排除项。
+>
+> ⚠️ **awpy 的 Rust 扩展可能被 Windows「智能应用控制」（Smart App Control，WDAC）拦截**：
+> `_awpy.cp312-win_amd64.pyd` 未签名，不满足 WDAC 的 Enterprise 签名级别，报错
+> `ImportError: DLL load failed ... 应用程序控制策略已阻止此文件`。
+> 这**不是** mark-of-the-web，也不是普通 Defender 病毒扫描——在 Windows 安全中心加
+> 排除项**无效**。可行方案（详见 `docs/评估与验证报告.md` §6）：
+>
+> 1. 关闭 Smart App Control（Windows 安全中心 → 应用和浏览器控制 → 智能应用控制 → 关闭；单向操作，关后无法恢复，需重装系统才能重开）；
+> 2. 用 **WSL（Linux 子系统）** 跑本项目，Linux 环境不受 Smart App Control 约束；
+> 3. 换一台未开启 Smart App Control 的机器 / 虚拟机。
+>
+> 不依赖 awpy 的分析模块（economy / tactics）与全部 72 个测试不受此影响。
+
+### 在 WSL 里跑（本机推荐，绕过 Smart App Control）
+
+Smart App Control 只作用于 Windows；WSL 里的 Linux 环境不受它约束，awpy 的 Rust 扩展能正常加载。项目目录在 `/mnt/c/...`（即 Windows 的 `C:\...`），两边共享同一份代码与数据。
+
+```bash
+# 1. 进入 WSL（默认 Ubuntu 24.04）
+wsl
+
+# 2. 安装 Miniconda（无需 sudo）
+cd ~
+curl -sL -o miniconda.sh https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
+bash miniconda.sh -b -p $HOME/miniconda3
+~/miniconda3/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main
+~/miniconda3/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+~/miniconda3/bin/conda create -n cs-analytics python=3.12 -y
+
+# 3. 装依赖（项目在 Windows 磁盘，WSL 通过 /mnt/c 直接访问）
+cd /mnt/c/<Windows用户名>/Desktop/cs-demo-analytics
+~/miniconda3/envs/cs-analytics/bin/pip install -r requirements.txt
+
+# 4. 复制 awpy 地图数据缓存（GitHub 被墙时必需，否则画图报 Connection refused）
+#    先确保 Windows 侧已有 ~/.awpy/<版本>/（以前成功画过热力图就会有）
+cp -r /mnt/c/<Windows用户名>/.awpy/* ~/.awpy/
+
+# 5. 装中文字体（否则图里的中文会变成方框□□□，且不报错）
+#    无需 sudo：把 Windows 雅黑拷到用户字体目录并刷新缓存
+mkdir -p ~/.fonts
+cp /mnt/c/Windows/Fonts/msyh.ttc ~/.fonts/
+fc-cache -f ~/.fonts
+
+# 6. 跑
+~/miniconda3/envs/cs-analytics/bin/pytest -q
+~/miniconda3/envs/cs-analytics/bin/python scripts/run_all.py --all-processed
+```
+
+> 第 4 步是**关键**：awpy 画图需要从 GitHub 下载雷达底图/地图数据，若网络无法访问
+> GitHub（Connection refused），把 Windows 上已缓存的地图数据（`~/.awpy/`）复制进
+> WSL 即可离线使用。
+>
+> 第 5 步同样容易踩坑：WSL 默认不带中文字体，matplotlib 会把中文**静默**画成方框。
+> 代码已做兼容（`common.setup_cjk_font()` 探测 + `lbl()` 自动回退英文标签），
+> 所以即使不装字体也能出图（只是标签变英文）；装了字体则保持中文。
 
 ### 跑通一条最简链路
 
 ```bash
-# 1. 解析 demo（生成 12 张 Parquet）
+# 1. 解析 demo（生成 10 张 Parquet）
 python -m src.parser.parse "data/demos/my demo/2026-11-16_de_dust2_1.dem" -o data/processed
 
 # 2. 击杀位置热力图
@@ -157,6 +213,14 @@ python -m src.analysis.lost_zones --data data/processed/2026-11-16_de_dust2_1
 
 # 4. 一键生成完整战术报告
 python -m src.analysis.tactical_report --data data/processed/2026-11-16_de_dust2_1
+
+# 5. 站位热点聚类 + 开局节奏（阶段 3，不依赖 awpy）
+python -m src.analysis.tactics --data data/processed/2026-11-16_de_dust2_1
+
+# 6. 一键跑某个 demo 的全部分析产物（或 --all-processed 跑全部）
+python scripts/run_all.py --data data/processed/2026-11-16_de_dust2_1
+python scripts/summary.py   # 复现 README 的数据规模数字
+python scripts/verify_score.py --all   # 重算比分，与 HLTV 官方记录比对
 ```
 
 ### 常用参数
@@ -176,9 +240,12 @@ python -m src.analysis.lost_zones --data <dir> --grid 12 --min-samples 2
 ### 跑测试
 
 ```bash
-pytest -v                                  # 全部 45 个用例
-pytest tests/test_freeze_filter.py -v      # 单独跑冻结帧逻辑（不依赖 awpy）
+pytest -v                                  # 全部 72 个用例
+pytest tests/test_freeze_filter.py -v      # 单独跑冻结帧逻辑
 ```
+
+> 全部测试均不依赖 awpy（awpy 已延迟导入），在未安装/未解锁 awpy Rust 扩展的
+> 环境下也能跑通。
 
 ---
 
@@ -214,16 +281,26 @@ awpy 的 `buy_type` 只看**全队装备总价值**的绝对阈值，不做上�
 
 5E / 完美 / Faceit 的 demo 里武器名形如 `5e_2023pass1_ak47`。解析时**就地规整成 `ak47` 写回 `weapon` 列**（而不是新增一列），保证后续所有按武器分组的统计无需额外适配。
 
+### 6. DBSCAN 站位聚类必须剔除移动帧
+
+走位快照是**连续轨迹**，玩家赶路时会把一条走廊填满点。若对全部帧直接做 DBSCAN，
+密度沿道路连通，整张地图会被串成一个巨簇（实测 de_ancient 全帧 → 1 个簇、噪声 0%）。
+
+所以默认只对 `velocity <= 20` 的**静止守点**帧聚类，得到的是"玩家反复站住的位置"
+（守点 anchor），而不是赶路路径。该阈值按速度大小过滤，与 `is_walking`（是否静步）无关。
+
 ---
 
 ## 评估方式
 
 | 模块 | 评估指标 |
 |---|---|
-| 解析层 | 12 张表行数一致性、比分与 HLTV 官方记录核对、bots.json 与人工抽查一致 |
+| 解析层 | 各表行数一致性、比分与 HLTV 官方记录核对、bots.json 与人工抽查一致 |
 | 经济分类 | 22 个单元/集成测试覆盖手枪局、换边、保枪、force 判定 |
 | 热力图 | 目视 + 与已知战术常识对照（如 A 点爆点回合的守方站位集中度） |
 | 失守区域 | 丢分率 = 该区域首死后该方输回合的比例；设 `min_samples` 避免单样本噪声 |
+| 站位热点聚类 | 簇数、噪声占比目视抽查；`velocity <= 20` 守点帧避免走廊串簇 |
+| 开局节奏 | 首杀方胜率与"首杀有优势"这一公认经验对照（当前样本 60.9%） |
 | 推荐系统（规划中） | 离线评估 NDCG@k / precision@k；无法在线 A/B |
 
 ---
@@ -252,13 +329,21 @@ cs-demo-analytics/
 │   │   ├── heatmap.py        # 位置与交火热力图
 │   │   ├── lost_zones.py     # 失守区域（首死 + 丢分率）
 │   │   ├── economy.py        # 经济局分类
-│   │   └── tactical_report.py# 战术画像报告（串联以上模块）
+│   │   ├── tactical_report.py# 战术画像报告（串联以上模块）
+│   │   └── tactics.py        # 站位热点聚类（DBSCAN）+ 开局节奏
 │   ├── recsys/          # 站位推荐（规划中）
 │   ├── llm/             # LLM 报告生成（规划中）
 │   └── api/             # FastAPI 服务（规划中）
-├── tests/               # 45 个 pytest 用例
+├── scripts/
+│   ├── run_all.py      # 一键跑某个/全部 demo 的全部分析产物
+│   ├── summary.py      # 汇总数据规模（复现 README 的帧/击杀/回合数）
+│   └── verify_score.py # 重算比分，与 HLTV 官方记录留痕比对
+├── tests/               # 72 个 pytest 用例（均不依赖 awpy）
 ├── docs/
-│   ├── 数据字典.md        # 12 张表的字段与语义
+│   ├── 数据字典.md        # 各表的字段与语义
+│   ├── 架构设计.md        # 分层架构与模块职责
+│   ├── 评估与验证报告.md    # 结论可信度 + 验证方法 + 待补项
+│   ├── 比分核对记录.md      # 解析比分与官方记录的留痕
 │   ├── 项目计划书.md
 │   └── images/          # README 用图
 ├── data/
@@ -276,10 +361,10 @@ cs-demo-analytics/
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 0 | 解析管道跑通（awpy → 12 张 Parquet） | ✅ |
+| 0 | 解析管道跑通（awpy → 10 张 Parquet） | ✅ |
 | 1 | 位置 / 交火热力图 | ✅ |
 | 2 | 失守区域、经济分类、战术画像报告 | ✅ |
-| 3 | 战术模式挖掘（区域聚类 + 序列特征） | 🚧 |
+| 3 | 战术模式挖掘（站位热点聚类 + 开局节奏） | ✅ 部分（开局路线 / 序列特征待做） |
 | 4 | 个性化站位推荐（统计基线 → CF → LTR） | 📋 |
 | 5 | LLM 战术报告生成 | 📋 |
 | 6 | API / 前端服务化 | 📋 |
