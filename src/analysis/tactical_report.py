@@ -15,7 +15,14 @@ from pathlib import Path
 
 import polars as pl
 
-from .common import SIDE_SHORT, load_map_name, load_table, pistol_round_numbers, safe_stdout
+from .common import (
+    SIDE_SHORT,
+    lbl,
+    load_map_name,
+    load_table,
+    pistol_round_numbers,
+    safe_stdout,
+)
 from .economy import build_round_economy
 from .heatmap import make_heatmap
 from .lost_zones import analyze as lost_zone_analyze
@@ -193,14 +200,18 @@ def _lost_zones_section(res: dict, data_dir: Path, grid: int, min_samples: int) 
     f1 = figures_dir / "lost_zones_opening.png"
     f2 = figures_dir / "lost_zones_lossrate.png"
     draw_overlay(res["map_name"], grid, res["opening_deaths"], cmap="YlOrRd",
-                 title=f"{res['map_name']} 首死区域（danger zones）", out=f1)
+                 label=lbl("首死次数", "opening deaths"),
+                 title=lbl(f"{res['map_name']} 首死区域（danger zones）",
+                           f"{res['map_name']} opening deaths (danger zones)"), out=f1)
     loss_rate = {
         (r, c): (res["opening_loss"][(r, c)] / res["opening_deaths"][(r, c)])
         for (r, c), od in res["opening_deaths"].items()
         if od >= min_samples
     }
     draw_overlay(res["map_name"], grid, loss_rate, cmap="Reds",
-                 title=f"{res['map_name']} 先掉首死后丢分率（≥{min_samples}样本）", out=f2)
+                 label=lbl("丢分率", "round loss rate"),
+                 title=lbl(f"{res['map_name']} 先掉首死后丢分率（≥{min_samples}样本）",
+                           f"{res['map_name']} loss rate after opening death (n>={min_samples})"), out=f2)
     lines.append("")
     lines.append(f"![首死区域](../figures/{f1.name})")
     lines.append("")

@@ -23,15 +23,13 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 
-# Windows 中文字体，避免图片标题变方框
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-plt.rcParams["axes.unicode_minus"] = False
-
 import numpy as np
 import polars as pl
-from awpy.plot import pixel_to_world, radar, world_to_pixel
 
-from .common import load_map_name
+# awpy 延迟导入：坐标变换（world <-> radar pixel）与雷达底图只在真正画图/分析时
+# 才需要 Rust 扩展。assign_rounds / opening_kills / pixel_to_cell / build_grid
+# 等纯函数无需 awpy，可独立测试。
+from .common import lbl, load_map_name, setup_cjk_font
 
 RADAR = 1024  # awpy 雷达图为 1024x1024
 
@@ -59,7 +57,11 @@ def assign_rounds(kills: pl.DataFrame, rounds: pl.DataFrame) -> pl.DataFrame:
 
 def opening_kills(kills_with_round: pl.DataFrame) -> pl.DataFrame:
     """每个回合的第一击杀（opening kill）。"""
-    return kills_with_round.group_by("round_num").agg(pl.all().sort_by("tick").first())
+    return (
+        kills_with_round.group_by("round_num")
+        .agg(pl.all().sort_by("tick").first())
+        .sort("round_num")
+    )
 
 
 def pixel_to_cell(px: float, py: float, n: int) -> tuple[int, int]:
@@ -71,6 +73,8 @@ def pixel_to_cell(px: float, py: float, n: int) -> tuple[int, int]:
 
 def analyze(data_dir: Path, grid: int = 12, min_samples: int = 2) -> dict:
     """计算每个 zone 的首死数与丢分率，返回结构化结果。"""
+    from awpy.plot import pixel_to_world, world_to_pixel  # 延迟导入：坐标变换需 awpy
+
     map_name = load_map_name(data_dir)
     kills = pl.read_parquet(data_dir / "tables" / "kills.parquet")
     rounds = pl.read_parquet(data_dir / "tables" / "rounds.parquet")
@@ -156,6 +160,9 @@ def draw_overlay(
     label: str | None = None,
 ) -> None:
     """在雷达图上叠加 zone 级网格着色。"""
+    from awpy.plot import radar  # 延迟导入：雷达底图需 awpy
+
+    setup_cjk_font()  # 无中文字体时由调用方的 lbl() 已回退英文标题
     fig, ax = radar(map_name)
     grid = build_grid(n, cell_values)
     masked = np.ma.masked_invalid(grid)
@@ -217,8 +224,12 @@ def main() -> int:
     # 1) 首死数（危险区）
     draw_overlay(
         res["map_name"], args.grid, res["opening_deaths"], cmap="YlOrRd",
-        title=f"{res['map_name']} 首死区域（danger zones）", out=figures_dir / "lost_zones_opening.png",
-        label="首死次数",
+        title=lbl(
+            f"{res['map_name']} 首死区域（danger zones）",
+            f"{res['map_name']} opening deaths (danger zones)",
+        ),
+        out=figures_dir / "lost_zones_opening.png",
+        label=lbl("首死次数", "opening deaths"),
     )
     # 2) 丢分率（需满足最少样本）
     loss_rate = {
@@ -228,8 +239,12 @@ def main() -> int:
     }
     draw_overlay(
         res["map_name"], args.grid, loss_rate, cmap="Reds",
-        title=f"{res['map_name']} 先掉首死后丢分率（≥{args.min_samples}样本）", out=figures_dir / "lost_zones_lossrate.png",
-        label="丢分率",
+        title=lbl(
+            f"{res['map_name']} 先掉首死后丢分率（≥{args.min_samples}样本）",
+            f"{res['map_name']} round loss rate after opening death (n>={args.min_samples})",
+        ),
+        out=figures_dir / "lost_zones_lossrate.png",
+        label=lbl("丢分率", "round loss rate"),
     )
     return 0
 

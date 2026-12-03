@@ -15,7 +15,10 @@ import sys
 from pathlib import Path
 
 import polars as pl
-from awpy import Demo
+
+# 注意：awpy 在这里**不**在模块顶部 import（它的 Rust 扩展 ``_awpy`` 在部分
+# Windows 机器上会被应用控制策略拦截）。只在真正解析 demo 时才延迟导入，
+# 这样 normalize_weapon 等纯函数可以被测试 / 被其他模块引用而无需 awpy。
 
 # 非枪械/无法从快照推导的武器名（规整后保留，不做剔除）
 EXTRA_WEAPON_NAMES: frozenset[str] = frozenset(
@@ -159,6 +162,8 @@ def parse_demo(demo_path: str | Path, out_dir: str | Path, snapshot_seconds: flo
         raise FileNotFoundError(f"找不到 demo 文件：{demo_path}")
 
     print(f"[1/3] 解析 demo：{demo_path.name}")
+    from awpy import Demo  # 延迟导入：解析时才需要 Rust 扩展
+
     demo = Demo(str(demo_path))
     demo.load("kills", "damages", "shots", "item_events")
 

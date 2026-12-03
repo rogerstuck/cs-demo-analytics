@@ -28,8 +28,8 @@ import matplotlib
 matplotlib.use("Agg")  # 无界面后端，便于命令行保存图片
 
 import polars as pl
-from awpy.plot import heatmap as draw_heatmap
 
+# awpy 延迟导入：见 :func:`make_heatmap`。纯函数（load_points 等）无需 awpy。
 from .common import drop_bots, drop_freeze_frames, load_map_name
 
 _SIDE_MAP = {
@@ -103,6 +103,8 @@ def make_heatmap(
     )
     if not points:
         raise SystemExit("没有符合条件的数据点，请检查过滤条件")
+
+    from awpy.plot import heatmap as draw_heatmap  # 延迟导入：绘图才需要 Rust 扩展
 
     fig, ax = draw_heatmap(map_name, points, method=method, bins=bins, alpha=0.75)
 

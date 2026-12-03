@@ -13,6 +13,85 @@ from pathlib import Path
 
 import polars as pl
 
+# 常见中文字体：Windows / macOS / Linux 发行版各自的默认字体
+CJK_FONT_CANDIDATES: tuple[str, ...] = (
+    "Microsoft YaHei",  # Windows（微软雅黑）
+    "SimHei",          # Windows（黑体）
+    "PingFang SC",     # macOS
+    "Hiragino Sans GB",  # macOS
+    "Noto Sans CJK SC",  # Linux（fonts-noto-cjk）
+    "Noto Sans SC",
+    "Source Han Sans SC",  # 思源黑体
+    "WenQuanYi Zen Hei",   # Linux（文泉驿）
+)
+
+# 找不到字体时尝试手动注册的路径（无需 sudo 也能用）
+_FONT_FALLBACK_PATHS: tuple[str, ...] = (
+    "~/.fonts/msyh.ttc",
+    "~/.fonts/simhei.ttf",
+    "~/.local/share/fonts/msyh.ttc",
+    "~/.local/share/fonts/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+)
+
+_cjk_available: bool | None = None
+
+
+def setup_cjk_font() -> bool:
+    """配置 matplotlib 的中文字体，返回“图中能否安全显示中文”。
+
+    为什么要做这个兼容：绘图代码原本硬编码 ``Microsoft YaHei / SimHei``，
+    在 Linux（如 WSL）里这些字体不存在，matplotlib 会**静默**把中文渲染成
+    方框（tofu），既不报错也不警告。本函数按平台顺序探测可用中文字体，
+    必要时手动注册字体文件；全都找不到时返回 False，调用方应回退英文标签。
+
+    Returns:
+        True = 有中文字体，可显示中文；False = 只能用英文标签。
+    """
+    global _cjk_available
+    if _cjk_available is not None:
+        return _cjk_available
+
+    import matplotlib
+
+    from matplotlib import font_manager as fm
+
+    matplotlib.rcParams["axes.unicode_minus"] = False
+
+    installed = {f.name for f in fm.fontManager.ttflist}
+    for name in CJK_FONT_CANDIDATES:
+        if name in installed:
+            matplotlib.rcParams["font.sans-serif"] = [name, "DejaVu Sans"]
+            _cjk_available = True
+            return True
+
+    # matplotlib 没认到（常见于字体装在 ~/.fonts 但缓存未刷新）→ 手动注册
+    for raw in _FONT_FALLBACK_PATHS:
+        path = Path(raw).expanduser()
+        if not path.exists():
+            continue
+        try:
+            fm.fontManager.addfont(str(path))
+            name = fm.FontProperties(fname=str(path)).get_name()
+        except Exception:
+            continue
+        if name:
+            matplotlib.rcParams["font.sans-serif"] = [name, "DejaVu Sans"]
+            _cjk_available = True
+            return True
+
+    matplotlib.rcParams["font.sans-serif"] = ["DejaVu Sans"]
+    _cjk_available = False
+    return False
+
+
+def lbl(zh: str, en: str) -> str:
+    """按中文字体可用性选择标签：有中文字体用中文，否则用英文。"""
+    return zh if setup_cjk_font() else en
+
 # CS2 的"长枪"（步枪 / 狙击 / 机枪）——用于判断这一回合是否买够了
 RIFLES: frozenset[str] = frozenset(
     {
